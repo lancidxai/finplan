@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>자금흐름 타임라인 (2026-03-20 ~ 05-08)</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<style>
+  :root{
+    --p2k:#2E7D32; --kin:#1565C0; --pin:#6A1B9A; --k2p:#E65100; --dep:#C62828;
+    --pil:#EAF1FB; --kim:#FDF0E6; --neu:#F0F0F0;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:#1a1a1a;background:#fafafa;}
+  header{padding:18px 24px 10px;border-bottom:1px solid #e5e5e5;background:#fff;position:sticky;top:0;z-index:5;}
+  h1{margin:0 0 4px;font-size:20px;}
+  .sub{color:#666;font-size:13px;margin-bottom:12px;}
+  .summary{display:flex;flex-wrap:wrap;gap:10px;}
+  .card{border:1px solid #e5e5e5;border-radius:10px;padding:8px 14px;min-width:150px;cursor:pointer;user-select:none;transition:.15s;}
+  .card:hover{background:#f5f5f5;}
+  .card.off{opacity:.35;}
+  .card .lab{font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px;}
+  .card .dot{width:11px;height:11px;border-radius:50%;display:inline-block;}
+  .card .val{font-size:13px;color:#333;margin-top:3px;}
+  .card .cnt{font-size:11px;color:#888;}
+  .hint{font-size:12px;color:#999;margin:8px 0 0;}
+  #wrap{overflow:auto;padding:8px 12px 24px;}
+  svg{display:block;}
+  .col-bg-p{fill:var(--pil);}
+  .col-bg-k{fill:var(--kim);}
+  .col-bg-n{fill:var(--neu);}
+  .col-sep{stroke:#e0e0e0;stroke-width:1;}
+  .col-label{font-size:12px;fill:#222;font-weight:600;}
+  .col-sublabel{font-size:9.5px;fill:#888;}
+  .owner-tab{font-size:11px;font-weight:700;}
+  .date-sep{stroke:#e6e6e6;stroke-width:1;}
+  .date-label{font-size:11px;fill:#555;font-weight:600;}
+  .amt-txt{fill:#fff;font-size:11px;font-weight:700;pointer-events:none;}
+  .bal-txt{font-size:9px;fill:#3a3a3a;paint-order:stroke;stroke:#fff;stroke-width:2.6px;stroke-linejoin:round;pointer-events:none;}
+  .bal-ext{font-size:9px;fill:#aa3333;paint-order:stroke;stroke:#fff;stroke-width:2.6px;stroke-linejoin:round;pointer-events:none;}
+  .arrow{cursor:pointer;}
+  #tt{position:fixed;pointer-events:none;background:rgba(20,20,20,.94);color:#fff;padding:9px 11px;border-radius:8px;font-size:12px;line-height:1.55;opacity:0;transition:opacity .1s;max-width:320px;z-index:10;box-shadow:0 4px 14px rgba(0,0,0,.25);}
+  #tt b{font-size:13px;}
+  #tt .amt{font-size:15px;font-weight:700;}
+  #tt .bal{color:#cfe3ff;}
+</style>
+</head>
+<body>
+<header>
+  <h1>계좌 간 자금흐름 타임라인 <span style="font-size:13px;font-weight:400;color:#888;">(시간 ↓ 세로축)</span></h1>
+  <div class="sub">기간 2026-03-20 ~ 2026-05-08 · 이체 <b id="totcnt"></b>건 · <b>막대 안 숫자 = 이체금액</b>, <b>양 끝 아래 = 이체 후 잔액</b></div>
+  <div class="summary" id="summary"></div>
+  <p class="hint">▸ 카드를 클릭하면 흐름유형을 켜고 끌 수 있습니다. 시간은 위→아래로 흐릅니다. 막대에 hover 시 상세.</p>
+</header>
+<div id="wrap"><svg id="chart"></svg></div>
+<div id="tt"></div>
+
+<script>
+// ===== 계좌 컬럼 (좌→우) =====
+const COLS = [
+  {key:"K1392", name:"키움 1392", sub:"4015-1392-11", owner:"P"},
+  {key:"K6935", name:"키움 6935", sub:"5164-6935-11", owner:"P"},
+  {key:"KBP",   name:"카카오뱅크", sub:"***2036 (양필승)", owner:"P"},
+  {key:"SG",    name:"새마을금고", sub:"3827-10-085542-2", owner:"P"},
+  {key:"SH",    name:"신한은행", sub:"110-***-*14097", owner:"K"},
+  {key:"HANA",  name:"하나은행", sub:"142-910047-47507", owner:"K"},
+  {key:"KBK",   name:"카카오뱅크", sub:"***4127 (김기정)", owner:"K"},
+  {key:"K9228", name:"키움 9228", sub:"6367-9228-10", owner:"K"},
+  {key:"DEP",   name:"계약금 통장", sub:"외부 이체처", owner:"N"},
+];
+
+// ===== 흐름유형 =====
+const FLOW = {
+  P2K:{c:"#2E7D32", label:"양필승→김기정"},
+  KIN:{c:"#1565C0", label:"김기정(본인 내부이동)"},
+  PIN:{c:"#6A1B9A", label:"양필승(본인 내부이동)"},
+  K2P:{c:"#E65100", label:"김기정→양필승"},
+  DEP:{c:"#C62828", label:"계약금 이체(외부 유출)"},
+};
+
+// ===== 매칭 데이터 (fromBal/toBal = 이체 후 잔액) =====
+const DATA = [
+  {dt:"2026-03-20 11:31:51", amt:9850000,  from:"SG",   to:"HANA", flow:"P2K", fromBal:59677155, toBal:18831911, memo:""},
+  {dt:"2026-03-21 13:47:21", amt:5070700,  from:"SG",   to:"HANA", flow:"P2K", fromBal:54626758, toBal:30021141, memo:"등록금"},
+  {dt:"2026-03-21 17:51:09", amt:4530000,  from:"SG",   to:"HANA", flow:"P2K", fromBal:50096758, toBal:34551141, memo:"월세"},
+  {dt:"2026-03-21 23:03:58", amt:8750000,  from:"SG",   to:"HANA", flow:"P2K", fromBal:41346758, toBal:43326641, memo:""},
+  {dt:"2026-03-22 14:47:38", amt:7900000,  from:"SG",   to:"HANA", flow:"P2K", fromBal:33446758, toBal:51226641, memo:""},
+  {dt:"2026-03-22 22:30:49", amt:8500000,  from:"SG",   to:"HANA", flow:"P2K", fromBal:24946758, toBal:59726641, memo:""},
+  {dt:"2026-03-22 22:32:25", amt:9900000,  from:"HANA", to:"KBK",  flow:"KIN", fromBal:49826641, toBal:9900000,   memo:"하나→카뱅(본인)"},
+  {dt:"2026-03-23 09:31:50", amt:6300000,  from:"SG",   to:"HANA", flow:"P2K", fromBal:17646758, toBal:56126641, memo:""},
+  {dt:"2026-03-23 10:46:49", amt:5544500,  from:"SH",   to:"HANA", flow:"KIN", fromBal:23,       toBal:61671141, memo:"신한→하나(본인)"},
+  {dt:"2026-03-23 10:50:24", amt:11600918, from:"HANA", to:"KBK",  flow:"KIN", fromBal:50070223, toBal:21500918, memo:"하나→카뱅(본인)"},
+  {dt:"2026-03-23 11:02:42", amt:18399082, from:"HANA", to:"KBK",  flow:"KIN", fromBal:31671141, toBal:39900000, memo:"하나→카뱅(본인)"},
+  {dt:"2026-03-23 14:23:33", amt:7300000,  from:"SG",   to:"HANA", flow:"P2K", fromBal:10346758, toBal:38971141, memo:""},
+  {dt:"2026-03-23 17:49:48", amt:5200000,  from:"SG",   to:"HANA", flow:"P2K", fromBal:5146758,  toBal:44171141, memo:""},
+  {dt:"2026-03-24 13:35:28", amt:35161618, from:"HANA", to:"KBK",  flow:"KIN", fromBal:9009523,  toBal:75061618, memo:"하나→카뱅(본인)"},
+  {dt:"2026-03-27 10:08:31", amt:80227900, from:"K9228",to:"KBK",  flow:"KIN", fromBal:0,        toBal:155289518,memo:"키움 이체출금 → 카뱅(\"3.주식\")"},
+  {dt:"2026-03-31 14:25:35", amt:9500000,  from:"SG",   to:"SH",   flow:"P2K", fromBal:30557887, toBal:9500023,  memo:""},
+  {dt:"2026-04-01 10:04:50", amt:8700000,  from:"SG",   to:"HANA", flow:"P2K", fromBal:21357887, toBal:16869649, memo:""},
+  {dt:"2026-04-01 13:23:09", amt:11972769, from:"K1392",to:"KBP",  flow:"PIN", fromBal:0,        toBal:53955742, memo:"키움 이체출금 → 카뱅(\"3.키움증권\")"},
+  {dt:"2026-04-01 13:26:05", amt:14457387, from:"K6935",to:"KBP",  flow:"PIN", fromBal:0,        toBal:68413129, memo:"키움 이체출금 → 카뱅(\"3.키움증권\")"},
+  {dt:"2026-04-01 13:29:27", amt:9700000,  from:"SG",   to:"SH",   flow:"P2K", fromBal:11257887, toBal:19200023, memo:""},
+  {dt:"2026-04-02 14:44:09", amt:6800000,  from:"SG",   to:"SH",   flow:"P2K", fromBal:4457887,  toBal:26000023, memo:""},
+  {dt:"2026-04-02 16:02:46", amt:26000023, from:"SH",   to:"KBK",  flow:"KIN", fromBal:0,        toBal:224573486,memo:"신한→카뱅(본인)"},
+  {dt:"2026-04-05 22:24:11", amt:8700000,  from:"HANA", to:"KBK",  flow:"KIN", fromBal:7919649,  toBal:233273486,memo:"하나→카뱅(\"2예금\")"},
+  {dt:"2026-04-08 18:58:21", amt:50000000, from:"SG",   to:"KBP",  flow:"PIN", fromBal:4457887,  toBal:118413129,memo:"동일시각 일치(\"양필승\")"},
+  {dt:"2026-04-08 19:01:40", amt:100000000,from:"KBP",  to:"DEP",  flow:"DEP", fromBal:18413129, toBal:null,     memo:"계약금 (카뱅 양필승 → 계약금 통장)"},
+  {dt:"2026-04-08 19:04:01", amt:135000000,from:"KBK",  to:"DEP",  flow:"DEP", fromBal:171023115,toBal:null,     memo:"계약금 1/2(1억)+2/2(3,500만) 합산 (카뱅 김기정 → 계약금 통장)"},
+  {dt:"2026-04-20 12:16:44", amt:300000,   from:"HANA", to:"SG",   flow:"K2P", fromBal:8469351,  toBal:398519,   memo:"하나→새마을금고"},
+  {dt:"2026-04-21 08:46:57", amt:300000,   from:"SG",   to:"HANA", flow:"P2K", fromBal:6323734,  toBal:8769352,  memo:""},
+  {dt:"2026-05-08 14:31:44", amt:70000000, from:"KBP",  to:"K1392",flow:"PIN", fromBal:4066114,  toBal:70047458, memo:"카뱅 출금(\"양필승 보관\") → 키움 입금"},
+];
+DATA.sort((a,b)=>a.dt<b.dt?-1:a.dt>b.dt?1:0);
+
+const won = d3.format(",");
+const colIdx = {}; COLS.forEach((c,i)=>colIdx[c.key]=i);
+const colName = k => { const c=COLS.find(x=>x.key===k); return c.name+" ("+c.sub+")"; };
+
+// ===== 요약 카드 =====
+document.getElementById("totcnt").textContent = DATA.length;
+const sumByFlow = {};
+DATA.forEach(d=>{ (sumByFlow[d.flow]=sumByFlow[d.flow]||{n:0,s:0}); sumByFlow[d.flow].n++; sumByFlow[d.flow].s+=d.amt; });
+const active = {P2K:true,KIN:true,PIN:true,K2P:true,DEP:true};
+const summaryEl = d3.select("#summary");
+Object.keys(FLOW).forEach(f=>{
+  const o = sumByFlow[f]||{n:0,s:0};
+  const card = summaryEl.append("div").attr("class","card").attr("data-flow",f)
+    .on("click",()=>toggleFlow(f,card));
+  card.append("div").attr("class","lab")
+    .html('<span class="dot" style="background:'+FLOW[f].c+'"></span>'+FLOW[f].label);
+  card.append("div").attr("class","val").text(won(o.s)+" 원");
+  card.append("div").attr("class","cnt").text(o.n+" 건");
+});
+
+// ===== 레이아웃 (시간 = 세로축) =====
+const M = {top:92, right:30, bottom:28, left:92};
+const colW = 144, rowH = 48;
+const W = M.left + COLS.length*colW + M.right;
+const H = M.top + DATA.length*rowH + M.bottom;
+const svg = d3.select("#chart").attr("width",W).attr("height",H).attr("viewBox",[0,0,W,H]);
+
+const x = k => M.left + colW*(colIdx[k]+0.5);
+const y = i => M.top + rowH*(i+0.5);
+
+// ----- 컬럼 배경 + 헤더 -----
+const colG = svg.append("g");
+COLS.forEach((c,i)=>{
+  colG.append("rect").attr("class","col-bg-"+c.owner.toLowerCase())
+    .attr("x",M.left+i*colW).attr("y",M.top).attr("width",colW).attr("height",DATA.length*rowH);
+  colG.append("line").attr("class","col-sep")
+    .attr("x1",M.left+i*colW).attr("x2",M.left+i*colW).attr("y1",M.top).attr("y2",M.top+DATA.length*rowH);
+  colG.append("text").attr("class","col-label").attr("x",M.left+i*colW+colW/2).attr("y",M.top-30)
+    .attr("text-anchor","middle").text(c.name);
+  colG.append("text").attr("class","col-sublabel").attr("x",M.left+i*colW+colW/2).attr("y",M.top-16)
+    .attr("text-anchor","middle").text(c.sub);
+});
+colG.append("line").attr("class","col-sep")
+  .attr("x1",M.left+COLS.length*colW).attr("x2",M.left+COLS.length*colW).attr("y1",M.top).attr("y2",M.top+DATA.length*rowH);
+
+// 명의 그룹 탭(상단)
+const firstK = COLS.findIndex(c=>c.owner==="K");
+const firstN = COLS.findIndex(c=>c.owner==="N");
+colG.append("text").attr("class","owner-tab").attr("fill","#2E5C9A")
+  .attr("x",M.left+firstK*colW/2).attr("y",M.top-52).attr("text-anchor","middle").text("◀ 양필승 ▶");
+colG.append("text").attr("class","owner-tab").attr("fill","#C2611A")
+  .attr("x",M.left+(firstK+firstN)/2*colW).attr("y",M.top-52).attr("text-anchor","middle").text("◀ 김기정 ▶");
+colG.append("text").attr("class","owner-tab").attr("fill","#999")
+  .attr("x",M.left+(firstN+0.5)*colW).attr("y",M.top-52).attr("text-anchor","middle").text("외부");
+
+// ----- 날짜축 (세로, 그룹) -----
+const dateOf = d => d.dt.slice(0,10);
+const axisG = svg.append("g");
+let start=0;
+for(let i=0;i<=DATA.length;i++){
+  if(i===DATA.length || dateOf(DATA[i])!==dateOf(DATA[start])){
+    const cy = (y(start)+y(i-1))/2;
+    axisG.append("text").attr("class","date-label").attr("x",M.left-12).attr("y",cy+4)
+      .attr("text-anchor","end").text(dateOf(DATA[start]).slice(5));
+    axisG.append("line").attr("class","date-sep")
+      .attr("x1",M.left-8).attr("x2",W-M.right)
+      .attr("y1",y(start)-rowH/2).attr("y2",y(start)-rowH/2);
+    start=i;
+  }
+}
+axisG.append("text").attr("x",M.left-12).attr("y",M.top-16).attr("font-size","11px").attr("fill","#aaa").attr("text-anchor","end").text("월-일 ↓");
+
+// ----- 블록 화살표 path -----
+function arrowPath(x1,x2,y){
+  const h=9, hl=13, hw=12;
+  const bx = x2>=x1 ? x2-hl : x2+hl;
+  return `M${x1},${y-h} L${bx},${y-h} L${bx},${y-hw} L${x2},${y} L${bx},${y+hw} L${bx},${y+h} L${x1},${y+h} Z`;
+}
+
+// ----- 이체: 블록 화살표 + 금액 + 양끝 잔액 -----
+const tt = d3.select("#tt");
+const flowG = svg.append("g");
+DATA.forEach((d,i)=>{
+  const yi=y(i), x1=x(d.from), x2=x(d.to), midX=(x1+x2)/2;
+  const g = flowG.append("g").attr("class","tx").attr("data-flow",d.flow);
+  // 블록 화살표
+  g.append("path").attr("class","arrow").attr("d",arrowPath(x1,x2,yi))
+    .attr("fill",FLOW[d.flow].c).attr("fill-opacity",.92)
+    .on("mousemove",ev=>showTT(ev,d)).on("mouseleave",hideTT);
+  // 금액(막대 내부)
+  g.append("text").attr("class","amt-txt").attr("x",midX).attr("y",yi)
+    .attr("text-anchor","middle").attr("dominant-baseline","central").text(won(d.amt));
+  // 출금측 잔액
+  g.append("text").attr("class","bal-txt").attr("x",x1).attr("y",yi+19)
+    .attr("text-anchor","middle").text("잔액 "+won(d.fromBal));
+  // 입금측 잔액
+  if(d.toBal===null){
+    g.append("text").attr("class","bal-ext").attr("x",x2).attr("y",yi+19)
+      .attr("text-anchor","middle").text("(외부 계좌)");
+  } else {
+    g.append("text").attr("class","bal-txt").attr("x",x2).attr("y",yi+19)
+      .attr("text-anchor","middle").text("잔액 "+won(d.toBal));
+  }
+});
+
+function showTT(ev,d){
+  tt.style("opacity",1).style("left",(ev.clientX+14)+"px").style("top",(ev.clientY+14)+"px")
+    .html('<b>'+d.dt+'</b><br><span class="amt">'+won(d.amt)+' 원</span><br>'
+      +colName(d.from)+' &nbsp;→&nbsp; '+colName(d.to)+'<br>'
+      +'<span style="color:'+FLOW[d.flow].c+'">● '+FLOW[d.flow].label+'</span><br>'
+      +'<span class="bal">이체 후 — 출금측 '+won(d.fromBal)+'원 / 입금측 '
+      +(d.toBal===null?'(외부)':won(d.toBal)+'원')+'</span>'
+      +(d.memo?'<br><span style="color:#bbb">'+d.memo+'</span>':''));
+}
+function hideTT(){ tt.style("opacity",0); }
+
+// ----- 흐름유형 토글 -----
+function toggleFlow(f,card){
+  active[f]=!active[f];
+  card.classed("off",!active[f]);
+  flowG.selectAll(".tx").filter(function(){return this.getAttribute("data-flow")===f;})
+    .style("display", active[f]?null:"none");
+}
+
+console.log("총 건수:", DATA.length, "| 흐름별:", JSON.stringify(sumByFlow));
+console.log("총 이체액:", won(d3.sum(DATA,d=>d.amt)), "원");
+</script>
+</body>
+</html>
